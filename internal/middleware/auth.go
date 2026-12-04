@@ -1,8 +1,8 @@
 // =============================================================================
 // auth.go = 「今アクセスしているのは誰か」を毎回調べる仕掛け
 //
-//	ブラウザのメモには「あなたは3番の人」としか書かれていない。
-//	その番号から実際のユーザー情報をDBから取ってくるのがここ。
+//	ブラウザのメモには番号札(loginsession.go)しか書かれていない。
+//	その札から実際のユーザー情報をDBから取ってくるのがここ。
 //
 // =============================================================================
 package middleware
@@ -13,7 +13,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"case_gin/internal/database"
 	"case_gin/internal/models"
 )
 
@@ -27,23 +26,23 @@ const keyCurrentUser = "currentUser"
 //	ここは「調べるだけ」の係。通す/通さないの判断は RequireLogin の役目。
 func LoadUser() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		id := UserID(c)
-		if id == 0 {
+		token := loginToken(c)
+		if token == "" {
 			// メモが無い = 未ログイン。そのまま次へ。
 			c.Next()
 			return
 		}
 
-		var user models.User
-		if err := database.DB.First(&user, id).Error; err != nil {
-			// 番号は書いてあるのにDBに居ない(退会した等)。
+		user := findLoginUser(token)
+		if user == nil {
+			// 札は書いてあるのに控えが無い(ログアウト済み・期限切れ・退会した等)。
 			// 古いメモを持たせたままだと毎回DBを探しに行くので捨てる。
-			_ = Logout(c)
+			_ = clearSession(c)
 			c.Next()
 			return
 		}
 
-		c.Set(keyCurrentUser, &user)
+		c.Set(keyCurrentUser, user)
 		c.Next()
 	}
 }
