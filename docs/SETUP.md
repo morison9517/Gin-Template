@@ -35,7 +35,7 @@
 
 ```bash
 git clone <リポジトリのURL>
-cd case_gin
+cd <リポジトリ名>    # clone でできたフォルダ。リポジトリと同じ名前(例:Gin-Template)
 ```
 
 ### ② 金庫(`.env`)を作る
