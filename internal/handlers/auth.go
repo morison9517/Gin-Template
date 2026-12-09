@@ -19,11 +19,9 @@ package handlers
 import (
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -186,15 +184,8 @@ func loginSubmit(c *gin.Context) {
 	ip := c.ClientIP()
 
 	if remaining := startLoginAttempt(ip); remaining > 0 {
-		middleware.Flash(c, "error", fmt.Sprintf(
-			"ログインの失敗が続いたため、一時的に制限しています。あと約%d分お待ちください。",
-			minutesToWait(remaining)))
-
-		c.HTML(http.StatusTooManyRequests, "login.html", view.Page(c, gin.H{
-			"Title":    "ログイン",
-			"Username": username,
-			"Next":     c.PostForm("next"),
-		}))
+		middleware.Flash(c, "error", lockoutMessage(remaining))
+		renderLoginAgain(c, http.StatusTooManyRequests, username)
 		return
 	}
 
@@ -216,30 +207,9 @@ func loginSubmit(c *gin.Context) {
 		// 失敗を確定させる。5回目でこのアクセス元は15分締め出される。
 		recordLoginFailure(ip)
 
-		message := "ユーザー名またはパスワードが正しくありません。"
-		status := http.StatusOK
-
-		// ★今の失敗で締め出しに達したかを、その場で確かめて伝える。
-		//   これが無いと、次に押したときに初めて締め出しを知ることになり、
-		//   利用者からは「急に入れなくなった」としか見えない。
-		if remaining := loginLockRemaining(ip); remaining > 0 {
-			message = fmt.Sprintf(
-				"ログインの失敗が続いたため、一時的に制限しました。あと約%d分お待ちください。",
-				minutesToWait(remaining))
-			status = http.StatusTooManyRequests
-		} else if left := remainingLoginAttempts(ip); left > 0 && left <= 2 {
-			// ★残り回数を出す理由は loginlimit.go の remainingLoginAttempts に。
-			//   残り2回以下になってから出す(最初から出すと不安にさせるだけ)。
-			message += fmt.Sprintf(
-				"(あと%d回失敗すると、しばらくログインできなくなります)", left)
-		}
-
+		message, status := loginFailureNotice(ip)
 		middleware.Flash(c, "error", message)
-		c.HTML(status, "login.html", view.Page(c, gin.H{
-			"Title":    "ログイン",
-			"Username": username,
-			"Next":     c.PostForm("next"),
-		}))
+		renderLoginAgain(c, status, username)
 		return
 	}
 
@@ -261,17 +231,31 @@ func loginSubmit(c *gin.Context) {
 	c.Redirect(http.StatusFound, safeRedirect(c.PostForm("next")))
 }
 
-// minutesToWait = 残り時間を「あと約◯分」に直す。
-//
-// ★切り上げること。切り捨てると残り30秒で「あと約0分」と出て、
-//
-//	待っても入れないので壊れているように見える。必ず1分以上を返す。
-func minutesToWait(remaining time.Duration) int {
-	minutes := int(math.Ceil(remaining.Minutes()))
-	if minutes < 1 {
-		return 1
+// loginFailureNotice = 照合に失敗した直後に出す知らせと、返す番号(状態コード)を決める。
+// recordLoginFailure で失敗を確定させた後に呼ぶ。
+func loginFailureNotice(ip string) (string, int) {
+	// ★今の失敗で締め出しに達したかを、その場で確かめて伝える(理由は lockedNowMessage に)。
+	if remaining := loginLockRemaining(ip); remaining > 0 {
+		return lockedNowMessage(remaining), http.StatusTooManyRequests
 	}
-	return minutes
+
+	message := "ユーザー名またはパスワードが正しくありません。"
+
+	// ★残り回数を出す理由は loginlimit.go の remainingLoginAttempts に。
+	//   残り2回以下になってから出す(最初から出すと不安にさせるだけ)。
+	if left := remainingLoginAttempts(ip); left > 0 && left <= 2 {
+		message += fmt.Sprintf("(あと%d回失敗すると、しばらくログインできなくなります)", left)
+	}
+	return message, http.StatusOK
+}
+
+// renderLoginAgain = ログイン画面をもう一度出す。入力したユーザー名と戻り先(next)は残しておく。
+func renderLoginAgain(c *gin.Context, status int, username string) {
+	c.HTML(status, "login.html", view.Page(c, gin.H{
+		"Title":    "ログイン",
+		"Username": username,
+		"Next":     c.PostForm("next"),
+	}))
 }
 
 // safeRedirect = ログイン後の遷移先が安全か確かめる。
